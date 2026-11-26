@@ -1175,6 +1175,36 @@ describe('Filtered Metrics Behavior', () => {
       // Should return both total and filtered pass rates
       expect(result.current).toEqual([{ total: 100, filtered: 80 }]);
     });
+
+    it('should use weightedTestPassCount and weightedTestTotalCount when available', () => {
+      const mockTable: EvaluateTable = {
+        head: {
+          prompts: [
+            {
+              raw: 'Test prompt 1',
+              label: 'Test prompt 1',
+              provider: 'test-provider-1',
+              metrics: {
+                testPassCount: 1,
+                testFailCount: 1,
+                weightedTestPassCount: 3,
+                weightedTestTotalCount: 4,
+              } as EvaluateTable['head']['prompts'][number]['metrics'],
+            },
+          ],
+          vars: [],
+        },
+        body: [],
+      };
+
+      mockedUseTableStore.mockReturnValue({
+        table: mockTable,
+        filteredMetrics: null,
+      });
+
+      const { result } = renderHook(() => usePassRates());
+      expect(result.current).toEqual([{ total: 75, filtered: null }]);
+    });
   });
 });
 

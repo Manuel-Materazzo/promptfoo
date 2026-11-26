@@ -2184,8 +2184,16 @@ export function generateVarCombinations(
   return combinations;
 }
 
+function getTestWeight(testCase?: { weight?: number }): number {
+  const weight = testCase?.weight;
+  return typeof weight === 'number' && Number.isFinite(weight) && weight >= 0 ? weight : 1;
+}
+
 function updatePromptResultCounts(metrics: PromptMetrics, row: EvaluateResult) {
+  const weight = getTestWeight(row.testCase);
   metrics.testPassCount += row.success ? 1 : 0;
+  metrics.weightedTestPassCount = (metrics.weightedTestPassCount ?? 0) + (row.success ? weight : 0);
+  metrics.weightedTestTotalCount = (metrics.weightedTestTotalCount ?? 0) + weight;
   if (!row.success) {
     if (row.failureReason === ResultFailureReason.ERROR) {
       metrics.testErrorCount += 1;
@@ -2506,6 +2514,8 @@ function createDefaultPromptMetrics(): PromptMetrics {
     testPassCount: 0,
     testFailCount: 0,
     testErrorCount: 0,
+    weightedTestPassCount: 0,
+    weightedTestTotalCount: 0,
     assertPassCount: 0,
     assertFailCount: 0,
     totalLatencyMs: 0,
@@ -4166,6 +4176,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       if (metrics) {
         metrics.testPassCount -= 1;
         metrics.testFailCount += 1;
+        if (metrics.weightedTestPassCount !== undefined) {
+          metrics.weightedTestPassCount -= getTestWeight(result.testCase);
+        }
       }
       if (this.currentResultKeys.has(getResultIndexKey(result))) {
         this.stats.successes -= 1;
@@ -4200,6 +4213,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         } as const;
         metrics[counts[before]]--;
         metrics[counts[after]]++;
+        if (metrics.weightedTestPassCount !== undefined) {
+          const weight = getTestWeight(result.testCase);
+          if (before === 'successes') {
+            metrics.weightedTestPassCount -= weight;
+          } else if (after === 'successes') {
+            metrics.weightedTestPassCount += weight;
+          }
+        }
       }
     }
     if (metrics) {

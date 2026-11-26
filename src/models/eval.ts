@@ -1854,6 +1854,28 @@ export async function getEvalSummaries(
     // Test count * prompt count
     const testRunCount = testCount * (result.prompts?.length ?? 0);
 
+    const hasWeightedCounts = result.prompts?.some(
+      (p) =>
+        p.metrics?.weightedTestTotalCount !== undefined &&
+        p.metrics?.weightedTestPassCount !== undefined,
+    );
+    const weightedPassCount = hasWeightedCounts
+      ? (result.prompts?.reduce((memo, prompt) => {
+          return (
+            memo + (prompt.metrics?.weightedTestPassCount ?? prompt.metrics?.testPassCount ?? 0)
+          );
+        }, 0) ?? 0)
+      : passCount;
+    const weightedTotalCount = hasWeightedCounts
+      ? (result.prompts?.reduce((memo, prompt) => {
+          const fallbackTotal =
+            (prompt.metrics?.testPassCount ?? 0) +
+            (prompt.metrics?.testFailCount ?? 0) +
+            (prompt.metrics?.testErrorCount ?? 0);
+          return memo + (prompt.metrics?.weightedTestTotalCount ?? fallbackTotal);
+        }, 0) ?? 0)
+      : testRunCount;
+
     // Construct an array of providers
     const deserializedProviders = [];
     const providers = result.config?.providers;
@@ -1905,7 +1927,7 @@ export async function getEvalSummaries(
       numTests: testCount,
       datasetId: result.datasetId,
       isRedteam: Boolean(result.isRedteam),
-      passRate: testRunCount > 0 ? (passCount / testRunCount) * 100 : 0,
+      passRate: weightedTotalCount > 0 ? (weightedPassCount / weightedTotalCount) * 100 : 0,
       label: result.description ? `${result.description} (${result.evalId})` : result.evalId,
       providers: deserializedProviders,
       attackSuccessRate:

@@ -333,6 +333,8 @@ const PromptMetricsSchema = z.object({
   testPassCount: z.number(),
   testFailCount: z.number(),
   testErrorCount: z.number(),
+  weightedTestPassCount: z.number().optional(),
+  weightedTestTotalCount: z.number().optional(),
   assertPassCount: z.number(),
   assertFailCount: z.number(),
   totalLatencyMs: z.number(),
@@ -966,6 +968,9 @@ export const TestCaseSchema = z.object({
 
   // The required score for this test case.  If not provided, the test case is graded pass/fail.
   threshold: z.number().optional(),
+
+  // Relative weight of this test case in the overall pass rate percentage (defaults to 1).
+  weight: z.number().nonnegative().optional(),
 
   // Use catchall(z.any()) to allow arbitrary metadata keys while still typing known internal properties.
   // Don't use z.intersection() here as it generates allOf with additionalProperties:false

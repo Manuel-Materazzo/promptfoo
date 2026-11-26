@@ -76,6 +76,7 @@ export function useTestCounts(): MetricValue[] {
  * @returns An array of MetricValue objects (percentages), one for each prompt. Returns an empty array if the table is not defined.
  */
 export function usePassRates(): MetricValue[] {
+  const { table, filteredMetrics } = useTableStore();
   const numTests = useTestCounts();
   const numPassing = usePassingTestCounts();
 
@@ -83,17 +84,39 @@ export function usePassRates(): MetricValue[] {
     () =>
       numTests.map((testCount, idx) => {
         const passingCount = numPassing[idx];
+        const promptMetrics = table?.head.prompts[idx]?.metrics;
+        const filtered = filteredMetrics?.[idx];
+
+        const hasWeightedTotal =
+          promptMetrics?.weightedTestTotalCount !== undefined &&
+          promptMetrics?.weightedTestPassCount !== undefined;
+        const totalRate = hasWeightedTotal
+          ? promptMetrics.weightedTestTotalCount === 0
+            ? 0
+            : (promptMetrics.weightedTestPassCount! / promptMetrics.weightedTestTotalCount!) * 100
+          : testCount.total === 0
+            ? 0
+            : (passingCount.total / testCount.total) * 100;
+
+        const hasWeightedFiltered =
+          filtered?.weightedTestTotalCount !== undefined &&
+          filtered?.weightedTestPassCount !== undefined;
+        const filteredRate = hasWeightedFiltered
+          ? filtered.weightedTestTotalCount === 0
+            ? 0
+            : (filtered.weightedTestPassCount! / filtered.weightedTestTotalCount!) * 100
+          : testCount.filtered !== null && passingCount.filtered !== null
+            ? testCount.filtered === 0
+              ? 0
+              : (passingCount.filtered / testCount.filtered) * 100
+            : null;
+
         return {
-          total: testCount.total === 0 ? 0 : (passingCount.total / testCount.total) * 100,
-          filtered:
-            testCount.filtered !== null && passingCount.filtered !== null
-              ? testCount.filtered === 0
-                ? 0
-                : (passingCount.filtered / testCount.filtered) * 100
-              : null,
+          total: totalRate,
+          filtered: filteredRate,
         };
       }),
-    [numPassing, numTests],
+    [table, filteredMetrics, numPassing, numTests],
   );
 }
 
