@@ -394,9 +394,11 @@ export function DescriptionResultsChart({ table, textColor }: ChartProps) {
             labels: {
               color: resolvedTextColor,
               generateLabels(chart: Chart) {
+                const labelColor = chart.options.plugins?.legend?.labels?.color;
+                const defaultColor = Chart.defaults.color;
                 const color =
-                  (chart.options.plugins?.legend?.labels?.color as string) ||
-                  Chart.defaults.color ||
+                  (typeof labelColor === 'string' ? labelColor : undefined) ||
+                  (typeof defaultColor === 'string' ? defaultColor : undefined) ||
                   resolvedTextColor;
                 return chart.data.datasets.map((dataset, idx) => ({
                   text: dataset.label || '',
