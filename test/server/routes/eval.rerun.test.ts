@@ -221,6 +221,7 @@ describe('Eval rerun routes', () => {
       expect(res.body.result).toHaveProperty('text', 'Recovered');
       expect(runEvalSpy).toHaveBeenCalledTimes(1);
       const passedTest = runEvalSpy.mock.calls[0]?.[0]?.test;
+      expect(passedTest?.metadata?.evaluationId).toBe(eval_.id);
       expect(passedTest?.options?.provider).toBeDefined();
       expect(typeof (passedTest?.options?.provider as any)?.id).toBe('function');
       expect((passedTest?.options?.provider as any)?.config?.apiKey).toBe('real-secret-key');

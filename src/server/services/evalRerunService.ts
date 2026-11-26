@@ -6,9 +6,14 @@ import Eval from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { recalculatePromptMetrics } from '../../node/retry';
 import { resolveProvider } from '../../providers/index';
+import {
+  startOtlpReceiverIfNeeded,
+  stopOtlpReceiverIfNeeded,
+} from '../../tracing/evaluatorTracing';
 import { isApiProvider } from '../../types/providers';
 import { resolveConfigs } from '../../util/config/load';
 import { convertEvalResultToTableCell } from '../../util/exportToFile/index';
+import { loadFunction, parseFileUrl } from '../../util/functions/loadFunction';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
@@ -20,6 +25,7 @@ import type {
   EvaluateTableOutput,
   GradingConfig,
   Prompt,
+  ScoringFunction,
   TestCase,
 } from '../../types/index';
 
@@ -242,33 +248,58 @@ export async function rerunTestResult(
     }
   }
 
+  if (typeof testCase.assertScoringFunction === 'string') {
+    const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction);
+    testCase.assertScoringFunction = await loadFunction<ScoringFunction>({
+      filePath: resolvedPath,
+      functionName,
+      basePath,
+    });
+  } else if (
+    testCase.assertScoringFunction &&
+    typeof testCase.assertScoringFunction !== 'function'
+  ) {
+    testCase.assertScoringFunction = undefined;
+  }
+
+  testCase.metadata = {
+    ...testCase.metadata,
+    evaluationId: evalId,
+    testCaseId: testCase.metadata?.testCaseId || targetResult.id,
+  };
+
   logger.debug(
     `[evalRerunService] Rerunning result ${resultId} (testIdx=${targetResult.testIdx}, promptIdx=${targetResult.promptIdx}) in eval ${evalId}`,
   );
 
-  // Execute test case with fresh cache (cache disabled)
+  // Execute test case with fresh cache (cache disabled) and OTLP receiver active if tracing is enabled
   const evaluateResults = await cliState.withBasePath(basePath, () =>
     cliState.withConfig(config, () =>
-      cliState.withEnv(testSuite.env ?? {}, () =>
-        cache.withCacheEnabled(false, () =>
-          runEval({
-            provider: isApiProvider(testCase.provider) ? testCase.provider : activeProvider!,
-            prompt: activePrompt,
-            delay: 0,
-            test: testCase,
-            testSuite,
-            nunjucksFilters: testSuite.nunjucksFilters,
-            evaluateOptions: {
-              cache: false,
-            },
-            testIdx: targetResult.testIdx,
-            promptIdx: targetResult.promptIdx,
-            repeatIndex: 0,
-            isRedteam: Boolean(eval_.config.redteam),
-            evalId,
-          }),
-        ),
-      ),
+      cliState.withEnv(testSuite.env ?? {}, async () => {
+        const otlpReceiverAcquired = await startOtlpReceiverIfNeeded(testSuite, evalId);
+        try {
+          return await cache.withCacheEnabled(false, () =>
+            runEval({
+              provider: isApiProvider(testCase.provider) ? testCase.provider : activeProvider!,
+              prompt: activePrompt,
+              delay: 0,
+              test: testCase,
+              testSuite,
+              nunjucksFilters: testSuite.nunjucksFilters,
+              evaluateOptions: {
+                cache: false,
+              },
+              testIdx: targetResult.testIdx,
+              promptIdx: targetResult.promptIdx,
+              repeatIndex: 0,
+              isRedteam: Boolean(eval_.config.redteam),
+              evalId,
+            }),
+          );
+        } finally {
+          await stopOtlpReceiverIfNeeded(otlpReceiverAcquired, evalId);
+        }
+      }),
     ),
   );
 
