@@ -680,7 +680,7 @@ function updateComponentResultAtPath(
 }
 
 export function applyScoreOverride(
-  rootGradingResult: GradingResult | undefined,
+  rootGradingResult: GradingResult | null | undefined,
   rowId: string,
   update: ScoreOverrideUpdate,
 ): GradingResult {
