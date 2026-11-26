@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@app/components/ui/collapsible';
+import { Input } from '@app/components/ui/input';
 import { cn } from '@app/lib/utils';
-import { Check, ChevronDown, CircleCheck, CircleX, Copy, CornerDownRight } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  CircleCheck,
+  CircleX,
+  Copy,
+  CornerDownRight,
+  Pencil,
+  X,
+} from 'lucide-react';
 import { ellipsize } from '../../../../../util/text';
 import type { Assertion, GradingResult } from '@promptfoo/types';
 
@@ -255,10 +266,25 @@ function formatGraderOutputLabel(key: string, totalOutputs: number): string {
   return totalOutputs === 1 ? `Grader output (${formattedKey})` : formattedKey;
 }
 
-function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[] }) {
+export interface ScoreOverrideUpdate {
+  score: number;
+  pass: boolean;
+}
+
+function AssertionResults({
+  gradingResults,
+  onOverrideScore,
+}: {
+  gradingResults?: GradingResult[];
+  onOverrideScore?: (rowId: string, update: ScoreOverrideUpdate) => Promise<void> | void;
+}) {
   const [expandedValues, setExpandedValues] = useState<{ [key: string]: boolean }>({});
   const [copiedAssertions, setCopiedAssertions] = useState<{ [key: string]: boolean }>({});
   const [hoveredAssertion, setHoveredAssertion] = useState<string | null>(null);
+  const [editingRowId, setEditingRowId] = useState<string | null>(null);
+  const [draftScore, setDraftScore] = useState<string>('');
+  const [draftPass, setDraftPass] = useState<boolean>(true);
+  const [savingRowId, setSavingRowId] = useState<string | null>(null);
   const copyFeedbackTimers = useRef<Set<ReturnType<typeof setTimeout>> | null>(null);
 
   useEffect(() => {
@@ -296,6 +322,50 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
       setCopiedAssertions((prev) => ({ ...prev, [key]: false }));
     }, COPY_FEEDBACK_DURATION_MS);
     timers.add(timer);
+  };
+
+  const startEditingScore = (rowId: string, result: GradingResult) => {
+    setEditingRowId(rowId);
+    setDraftScore(result.score === undefined ? '0' : String(result.score));
+    setDraftPass(result.pass);
+  };
+
+  const cancelEditingScore = () => {
+    setEditingRowId(null);
+    setDraftScore('');
+  };
+
+  const handleDraftScoreChange = (value: string, result: GradingResult) => {
+    setDraftScore(value);
+    const parsed = Number(value);
+    if (!Number.isNaN(parsed) && Number.isFinite(parsed)) {
+      const threshold = result.assertion?.threshold;
+      if (typeof threshold === 'number') {
+        setDraftPass(parsed >= threshold);
+      } else if (parsed <= 0) {
+        setDraftPass(false);
+      } else if (parsed >= 1) {
+        setDraftPass(true);
+      }
+    }
+  };
+
+  const saveEditingScore = async (rowId: string) => {
+    if (!onOverrideScore) {
+      return;
+    }
+    const parsed = Number(draftScore);
+    if (draftScore.trim() === '' || Number.isNaN(parsed) || !Number.isFinite(parsed)) {
+      return;
+    }
+    setSavingRowId(rowId);
+    try {
+      await onOverrideScore(rowId, { score: parsed, pass: draftPass });
+      setEditingRowId(null);
+      setDraftScore('');
+    } finally {
+      setSavingRowId(null);
+    }
   };
 
   return (
@@ -339,13 +409,96 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
               >
                 {hasMetrics && <td className="px-4 py-3">{metric}</td>}
                 <td className="px-4 py-3">
-                  {result.pass ? (
+                  {editingRowId === rowId ? (
+                    <button
+                      type="button"
+                      onClick={() => setDraftPass((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted transition-colors"
+                      aria-label={`Toggle pass status for ${rowId}`}
+                      title="Click to toggle Pass/Fail"
+                    >
+                      {draftPass ? (
+                        <CircleCheck className="size-5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <CircleX className="size-5 text-red-600 dark:text-red-400" />
+                      )}
+                    </button>
+                  ) : result.pass ? (
                     <CircleCheck className="size-5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
                     <CircleX className="size-5 text-red-600 dark:text-red-400" />
                   )}
                 </td>
-                <td className="px-4 py-3 tabular-nums">{result.score?.toFixed(2)}</td>
+                <td className="px-4 py-3 tabular-nums">
+                  {editingRowId === rowId ? (
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={draftScore}
+                        onChange={(e) => handleDraftScoreChange(e.target.value, result)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void saveEditingScore(rowId);
+                          } else if (e.key === 'Escape') {
+                            cancelEditingScore();
+                          }
+                        }}
+                        className="h-7 w-20 px-2 text-xs tabular-nums"
+                        aria-label={`Score input for ${rowId}`}
+                        autoFocus
+                        disabled={savingRowId === rowId}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => void saveEditingScore(rowId)}
+                        disabled={
+                          savingRowId === rowId ||
+                          draftScore.trim() === '' ||
+                          Number.isNaN(Number(draftScore))
+                        }
+                        className="size-7 text-emerald-600 hover:text-emerald-700"
+                        aria-label={`Save score for ${rowId}`}
+                      >
+                        <Check className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={cancelEditingScore}
+                        disabled={savingRowId === rowId}
+                        className="size-7 text-muted-foreground hover:text-foreground"
+                        aria-label={`Cancel score edit for ${rowId}`}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <span>{result.score?.toFixed(2)}</span>
+                      {Boolean(result.metadata?.manualOverride) && (
+                        <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal">
+                          manual
+                        </Badge>
+                      )}
+                      {onOverrideScore && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => startEditingScore(rowId, result)}
+                          className="size-6 text-muted-foreground hover:text-foreground"
+                          aria-label={`Edit score for ${rowId}`}
+                        >
+                          <Pencil className="size-3" />
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2" style={indentationStyle}>
                     {depth > 0 && (
@@ -501,12 +654,21 @@ function GradingPromptSection({ gradingResults }: { gradingResults?: GradingResu
 
 interface EvaluationPanelProps {
   gradingResults?: GradingResult[];
+  onOverrideScore?: (rowId: string, update: ScoreOverrideUpdate) => Promise<void> | void;
+  readOnly?: boolean;
 }
 
-export function EvaluationPanel({ gradingResults }: EvaluationPanelProps) {
+export function EvaluationPanel({
+  gradingResults,
+  onOverrideScore,
+  readOnly = false,
+}: EvaluationPanelProps) {
   return (
     <div>
-      <AssertionResults gradingResults={gradingResults} />
+      <AssertionResults
+        gradingResults={gradingResults}
+        onOverrideScore={readOnly ? undefined : onOverrideScore}
+      />
       <GradingPromptSection gradingResults={gradingResults} />
     </div>
   );

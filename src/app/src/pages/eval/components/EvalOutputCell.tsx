@@ -36,7 +36,7 @@ import ReactMarkdown from 'react-markdown';
 import logger from '../../../../../logger';
 import CustomMetrics from './CustomMetrics';
 import EvalOutputPromptDialog from './EvalOutputPromptDialog';
-import { stringifyAssertionValue } from './EvaluationPanel';
+import { type ScoreOverrideUpdate, stringifyAssertionValue } from './EvaluationPanel';
 import FailReasonCarousel from './FailReasonCarousel';
 import { IDENTITY_URL_TRANSFORM, REMARK_PLUGINS } from './markdown-config';
 import SetScoreDialog from './SetScoreDialog';
@@ -644,6 +644,118 @@ function getDialogGradingResults(output: EvaluateTableOutput): GradingResult[] |
   return gradingResult.componentResults?.length ? gradingResult.componentResults : [gradingResult];
 }
 
+function updateComponentResultAtPath(
+  results: GradingResult[],
+  path: number[],
+  update: ScoreOverrideUpdate,
+): GradingResult[] {
+  const [head, ...rest] = path;
+  return results.map((item, index) => {
+    if (index !== head) {
+      return item;
+    }
+    if (rest.length === 0) {
+      return {
+        ...item,
+        score: update.score,
+        pass: update.pass,
+        metadata: {
+          ...item.metadata,
+          manualOverride: true,
+        },
+      };
+    }
+    if (!item.componentResults?.length) {
+      return item;
+    }
+    const updatedChildren = updateComponentResultAtPath(item.componentResults, rest, update);
+    const childScoreSum = updatedChildren.reduce((acc, child) => acc + (child.score ?? 0), 0);
+    return {
+      ...item,
+      componentResults: updatedChildren,
+      score: updatedChildren.length > 0 ? childScoreSum / updatedChildren.length : item.score,
+      pass: updatedChildren.every((child) => child.pass),
+    };
+  });
+}
+
+export function applyScoreOverride(
+  rootGradingResult: GradingResult | undefined,
+  rowId: string,
+  update: ScoreOverrideUpdate,
+): GradingResult {
+  if (!rootGradingResult) {
+    return {
+      pass: update.pass,
+      score: update.score,
+      reason: 'Manual score override',
+      metadata: { manualOverride: true },
+    };
+  }
+
+  if (!rootGradingResult.componentResults?.length) {
+    return {
+      ...rootGradingResult,
+      score: update.score,
+      pass: update.pass,
+      metadata: {
+        ...rootGradingResult.metadata,
+        manualOverride: true,
+      },
+    };
+  }
+
+  const path = rowId
+    .split('.')
+    .map((segment) => Number.parseInt(segment, 10))
+    .filter((num) => !Number.isNaN(num));
+
+  const updatedComponents =
+    path.length > 0
+      ? updateComponentResultAtPath(rootGradingResult.componentResults, path, update)
+      : rootGradingResult.componentResults;
+
+  const positiveWeightItems = updatedComponents.filter((r) => (r.assertion?.weight ?? 1) > 0);
+  const scoringItems = positiveWeightItems.length > 0 ? positiveWeightItems : updatedComponents;
+  const totalWeight = scoringItems.reduce((acc, r) => acc + (r.assertion?.weight ?? 1), 0);
+  const aggregateScore =
+    totalWeight > 0
+      ? scoringItems.reduce((acc, r) => acc + (r.score ?? 0) * (r.assertion?.weight ?? 1), 0) /
+        totalWeight
+      : 0;
+  const aggregatePass = scoringItems.every((r) => r.pass);
+
+  const namedScores: Record<string, number> = {};
+  const metricSums: Record<string, { weightedSum: number; weightTotal: number }> = {};
+  for (const r of updatedComponents) {
+    const metric = r.assertion?.metric;
+    if (!metric) {
+      continue;
+    }
+    const weight = r.assertion?.weight ?? 1;
+    if (!metricSums[metric]) {
+      metricSums[metric] = { weightedSum: 0, weightTotal: 0 };
+    }
+    if (weight > 0) {
+      metricSums[metric].weightedSum += (r.score ?? 0) * weight;
+      metricSums[metric].weightTotal += weight;
+    }
+  }
+  for (const [metric, { weightedSum, weightTotal }] of Object.entries(metricSums)) {
+    if (weightTotal > 0) {
+      namedScores[metric] = weightedSum / weightTotal;
+    }
+  }
+
+  return {
+    ...rootGradingResult,
+    componentResults: updatedComponents,
+    score: aggregateScore,
+    pass: aggregatePass,
+    ...(Object.keys(namedScores).length > 0 ? { namedScores } : {}),
+  };
+}
+
 function getPassFailText({
   passCount,
   failCount,
@@ -1051,6 +1163,7 @@ function renderOutputActions({
   handleToggleHighlight,
   handleRowShareLink,
   handleRating,
+  onOverrideGradingResult,
   handleSetScore,
   handleCommentOpen,
   handlePromptOpen,
@@ -1081,6 +1194,7 @@ function renderOutputActions({
   handleToggleHighlight: () => void;
   handleRowShareLink: () => void;
   handleRating: (isPass: boolean) => void;
+  onOverrideGradingResult?: (gradingResult: GradingResult) => Promise<void> | void;
   handleSetScore: () => void;
   handleCommentOpen: () => void;
   handlePromptOpen: () => void;
@@ -1266,6 +1380,14 @@ function renderOutputActions({
               onReplay={replayEvaluation}
               onRerun={handleRerun}
               isRerunning={isRerunning}
+              onOverrideScore={
+                onOverrideGradingResult
+                  ? (rowId, update) =>
+                      onOverrideGradingResult(
+                        applyScoreOverride(output.gradingResult, rowId, update),
+                      )
+                  : undefined
+              }
               fetchTraces={fetchTraces}
               cloudConfig={cloudConfig}
             />
@@ -1285,6 +1407,7 @@ export interface EvalOutputCellProps {
   showStats: boolean;
   isRedteam?: boolean;
   onRating: (isPass?: boolean | null, score?: number, comment?: string) => void;
+  onOverrideGradingResult?: (gradingResult: GradingResult) => Promise<void> | void;
   onRerun?: () => Promise<void>;
   evaluationId?: string;
   testCaseId?: string;
@@ -1315,6 +1438,7 @@ function EvalOutputCell({
   rowPositionIndex = rowIndex,
   promptIndex,
   onRating,
+  onOverrideGradingResult,
   onRerun,
   firstOutput,
   showDiffs,
@@ -1700,6 +1824,7 @@ function EvalOutputCell({
         handleToggleHighlight,
         handleRowShareLink,
         handleRating,
+        onOverrideGradingResult,
         handleSetScore,
         handleCommentOpen,
         handlePromptOpen,

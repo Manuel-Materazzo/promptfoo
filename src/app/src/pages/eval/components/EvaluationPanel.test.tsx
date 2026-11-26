@@ -3,6 +3,7 @@ import { useTestTimers } from '@app/tests/timers';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { applyScoreOverride } from './EvalOutputCell';
 import { EvaluationPanel } from './EvaluationPanel';
 import type { GradingResult } from '@promptfoo/types';
 
@@ -493,5 +494,105 @@ describe('EvaluationPanel', () => {
     expect(screen.getByText('assert-set')).toBeInTheDocument();
     expect(screen.getByText('1 nested assertion')).toBeInTheDocument();
     expect(screen.getByText('google_docs/create_document')).toBeInTheDocument();
+  });
+
+  describe('manual score override', () => {
+    it('allows editing score and toggling pass status when onOverrideScore is provided', async () => {
+      const user = userEvent.setup();
+      const onOverrideScore = vi.fn();
+      const gradingResults: GradingResult[] = [
+        {
+          pass: false,
+          score: 0.2,
+          reason: 'Partial match',
+          assertion: { type: 'llm-rubric', metric: 'accuracy', value: 'be accurate' },
+        },
+      ];
+
+      render(<EvaluationPanel gradingResults={gradingResults} onOverrideScore={onOverrideScore} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit score for 0' }));
+
+      const input = screen.getByRole('spinbutton', { name: 'Score input for 0' });
+      await user.clear(input);
+      await user.type(input, '0.75');
+      await user.click(screen.getByRole('button', { name: 'Toggle pass status for 0' }));
+      await user.click(screen.getByRole('button', { name: 'Save score for 0' }));
+
+      expect(onOverrideScore).toHaveBeenCalledWith('0', { score: 0.75, pass: true });
+    });
+
+    it('cancels score editing without calling onOverrideScore', async () => {
+      const user = userEvent.setup();
+      const onOverrideScore = vi.fn();
+      const gradingResults: GradingResult[] = [
+        {
+          pass: true,
+          score: 1,
+          reason: 'Passed',
+          assertion: { type: 'equals', value: 'ok' },
+        },
+      ];
+
+      render(<EvaluationPanel gradingResults={gradingResults} onOverrideScore={onOverrideScore} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit score for 0' }));
+      await user.click(screen.getByRole('button', { name: 'Cancel score edit for 0' }));
+
+      expect(onOverrideScore).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole('spinbutton', { name: 'Score input for 0' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('hides edit controls when readOnly is true and displays manual badge when overridden', () => {
+      const gradingResults: GradingResult[] = [
+        {
+          pass: true,
+          score: 0.9,
+          reason: 'Passed',
+          assertion: { type: 'llm-rubric', value: 'check' },
+          metadata: { manualOverride: true },
+        },
+      ];
+
+      render(
+        <EvaluationPanel gradingResults={gradingResults} onOverrideScore={vi.fn()} readOnly />,
+      );
+
+      expect(screen.getByText('manual')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Edit score for 0' })).not.toBeInTheDocument();
+    });
+
+    it('applyScoreOverride updates componentResult and recalculates weighted score, pass, and namedScores', () => {
+      const root: GradingResult = {
+        pass: false,
+        score: 0.25,
+        reason: 'Aggregate',
+        componentResults: [
+          {
+            pass: false,
+            score: 0,
+            reason: 'Failed initially',
+            assertion: { type: 'llm-rubric', metric: 'verdict', weight: 2 },
+          },
+          {
+            pass: true,
+            score: 0.5,
+            reason: 'Half',
+            assertion: { type: 'llm-rubric', metric: 'nuggets', weight: 2 },
+          },
+        ],
+      };
+
+      const updated = applyScoreOverride(root, '0', { score: 1, pass: true });
+
+      expect(updated.componentResults?.[0].score).toBe(1);
+      expect(updated.componentResults?.[0].pass).toBe(true);
+      expect(updated.componentResults?.[0].metadata?.manualOverride).toBe(true);
+      expect(updated.score).toBe(0.75);
+      expect(updated.pass).toBe(true);
+      expect(updated.namedScores).toEqual({ verdict: 1, nuggets: 0.5 });
+    });
   });
 });

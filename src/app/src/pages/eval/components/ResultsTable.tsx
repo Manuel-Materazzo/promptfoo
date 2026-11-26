@@ -1780,6 +1780,55 @@ function ResultsTable({
     [body, head, setTable, evalId, inComparisonMode, showToast],
   );
 
+  const handleOverrideGradingResult = React.useCallback(
+    async (
+      rowIndex: number,
+      promptIndex: number,
+      resultId: string,
+      gradingResult: GradingResult,
+    ) => {
+      const updatedData = [...body];
+      const updatedRow = { ...updatedData[rowIndex] };
+      const updatedOutputs = [...updatedRow.outputs];
+      const existingOutput = updatedOutputs[promptIndex];
+
+      updatedOutputs[promptIndex] = {
+        ...existingOutput,
+        pass: gradingResult.pass,
+        score: gradingResult.score,
+        gradingResult,
+        namedScores: gradingResult.namedScores ?? existingOutput.namedScores,
+      };
+      updatedRow.outputs = updatedOutputs;
+      updatedData[rowIndex] = updatedRow;
+
+      const newTable: EvaluateTable = {
+        head,
+        body: updatedData,
+      };
+
+      setTable(newTable);
+      if (inComparisonMode) {
+        showToast('Score overrides are not saved in comparison mode', 'warning');
+        return;
+      }
+
+      try {
+        await saveManualRating({
+          evalId,
+          resultId,
+          version,
+          gradingResult,
+          table: newTable,
+        });
+      } catch (error) {
+        console.error('Failed to save score override:', error);
+        showToast('Failed to save score override', 'error');
+      }
+    },
+    [body, head, setTable, evalId, version, inComparisonMode, showToast],
+  );
+
   const handleRerun = React.useCallback(
     async (rowIndex: number, promptIndex: number, resultId: string) => {
       if (!evalId) {
@@ -2271,6 +2320,12 @@ function ResultsTable({
                     }
                     promptIndex={idx}
                     onRating={handleRating.bind(
+                      null,
+                      output.originalRowIndex ?? info.row.index,
+                      output.originalPromptIndex ?? idx,
+                      output.id,
+                    )}
+                    onOverrideGradingResult={handleOverrideGradingResult.bind(
                       null,
                       output.originalRowIndex ?? info.row.index,
                       output.originalPromptIndex ?? idx,

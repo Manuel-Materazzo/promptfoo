@@ -12,9 +12,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tab
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
 import { cn } from '@app/lib/utils';
 import { Check, Copy, RotateCw, X } from 'lucide-react';
+import { ChatHistoryPanel, hasChatHistoryData } from './ChatHistoryPanel';
 import ChatMessages, { type Message } from './ChatMessages';
 import { DebuggingPanel } from './DebuggingPanel';
-import { EvaluationPanel } from './EvaluationPanel';
+import { EvaluationPanel, type ScoreOverrideUpdate } from './EvaluationPanel';
 import { type ExpandedMetadataState, MetadataPanel } from './MetadataPanel';
 import { OutputsPanel } from './OutputsPanel';
 import { PromptEditor } from './PromptEditor';
@@ -165,6 +166,7 @@ interface EvalOutputPromptDialogProps {
   readOnly?: boolean;
   onRerun?: () => Promise<void>;
   isRerunning?: boolean;
+  onOverrideScore?: (rowId: string, update: ScoreOverrideUpdate) => Promise<void> | void;
 }
 
 export default function EvalOutputPromptDialog({
@@ -186,6 +188,7 @@ export default function EvalOutputPromptDialog({
   onReplay,
   onRerun,
   isRerunning = false,
+  onOverrideScore,
   fetchTraces,
   cloudConfig,
   readOnly = false,
@@ -201,6 +204,7 @@ export default function EvalOutputPromptDialog({
   const [replayOutput, setReplayOutput] = useState<string | null>(null);
   const [replayError, setReplayError] = useState<string | null>(null);
   const [traces, setTraces] = useState<Trace[]>([]);
+  const [promptViewMode, setPromptViewMode] = useState<'chat' | 'raw'>('chat');
 
   useEffect(() => {
     setCopied(false);
@@ -210,6 +214,7 @@ export default function EvalOutputPromptDialog({
     setReplayOutput(null);
     setReplayError(null);
     setActiveTab('prompt-output'); // Reset to first tab when dialog opens
+    setPromptViewMode('chat');
   }, [prompt]);
 
   // Fetch traces once when evaluationId changes
@@ -366,6 +371,7 @@ export default function EvalOutputPromptDialog({
 
   const hasEvaluationData = gradingResults && gradingResults.length > 0;
   const hasMessagesData = parsedMessages.length > 0 || redteamHistoryMessages.length > 0;
+  const showChatHistory = hasChatHistoryData(metadata);
   const hasMetadata =
     metadata &&
     Object.keys(metadata).filter((key) => !HIDDEN_METADATA_KEYS.includes(key)).length > 0;
@@ -481,50 +487,97 @@ export default function EvalOutputPromptDialog({
           <div className="flex-1 overflow-auto p-4">
             {/* Prompt & Output Panel */}
             <TabsContent value="prompt-output" className="mt-0">
-              <PromptEditor
-                prompt={prompt}
-                editMode={editMode}
-                editedPrompt={editedPrompt}
-                replayLoading={replayLoading}
-                replayError={replayError}
-                onEditModeChange={setEditMode}
-                onPromptChange={setEditedPrompt}
-                onReplay={handleReplay}
-                onCancel={handleCancel}
-                onCopy={() => copyToClipboard(prompt)}
-                copied={copied}
-                hoveredElement={hoveredElement}
-                onMouseEnter={setHoveredElement}
-                onMouseLeave={() => setHoveredElement(null)}
-                CodeDisplay={CodeDisplay}
-                subtitleTypographyClassName={subtitleTypographyClassName}
-                readOnly={readOnly}
-              />
-              {hasOutputContent && (
-                <OutputsPanel
-                  output={output}
-                  replayOutput={replayOutput}
+              {showChatHistory && (
+                <div className="flex items-center gap-1 mb-4 border-b border-border pb-2">
+                  <Button
+                    type="button"
+                    variant={promptViewMode === 'chat' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={() => setPromptViewMode('chat')}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    Chat History
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={promptViewMode === 'raw' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={() => setPromptViewMode('raw')}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    Raw
+                  </Button>
+                </div>
+              )}
+
+              {showChatHistory && promptViewMode === 'chat' ? (
+                <ChatHistoryPanel
+                  prompt={prompt}
                   providerPrompt={providerPrompt}
                   redteamFinalPrompt={
                     typeof metadata?.redteamFinalPrompt === 'string'
                       ? metadata.redteamFinalPrompt
                       : undefined
                   }
-                  copiedFields={copiedFields}
-                  hoveredElement={hoveredElement}
-                  onCopy={copyFieldToClipboard}
-                  onMouseEnter={setHoveredElement}
-                  onMouseLeave={() => setHoveredElement(null)}
-                  CodeDisplay={CodeDisplay}
+                  output={output}
+                  replayOutput={replayOutput}
+                  metadata={metadata}
                   citations={citationsData}
+                  copiedFields={copiedFields}
+                  onCopy={copyFieldToClipboard}
                 />
+              ) : (
+                <>
+                  <PromptEditor
+                    prompt={prompt}
+                    editMode={editMode}
+                    editedPrompt={editedPrompt}
+                    replayLoading={replayLoading}
+                    replayError={replayError}
+                    onEditModeChange={setEditMode}
+                    onPromptChange={setEditedPrompt}
+                    onReplay={handleReplay}
+                    onCancel={handleCancel}
+                    onCopy={() => copyToClipboard(prompt)}
+                    copied={copied}
+                    hoveredElement={hoveredElement}
+                    onMouseEnter={setHoveredElement}
+                    onMouseLeave={() => setHoveredElement(null)}
+                    CodeDisplay={CodeDisplay}
+                    subtitleTypographyClassName={subtitleTypographyClassName}
+                    readOnly={readOnly}
+                  />
+                  {hasOutputContent && (
+                    <OutputsPanel
+                      output={output}
+                      replayOutput={replayOutput}
+                      providerPrompt={providerPrompt}
+                      redteamFinalPrompt={
+                        typeof metadata?.redteamFinalPrompt === 'string'
+                          ? metadata.redteamFinalPrompt
+                          : undefined
+                      }
+                      copiedFields={copiedFields}
+                      hoveredElement={hoveredElement}
+                      onCopy={copyFieldToClipboard}
+                      onMouseEnter={setHoveredElement}
+                      onMouseLeave={() => setHoveredElement(null)}
+                      CodeDisplay={CodeDisplay}
+                      citations={citationsData}
+                    />
+                  )}
+                </>
               )}
             </TabsContent>
 
             {/* Evaluation Panel */}
             {hasEvaluationData && (
               <TabsContent value="evaluation" className="mt-0">
-                <EvaluationPanel gradingResults={gradingResults} />
+                <EvaluationPanel
+                  gradingResults={gradingResults}
+                  onOverrideScore={onOverrideScore}
+                  readOnly={readOnly}
+                />
               </TabsContent>
             )}
 
