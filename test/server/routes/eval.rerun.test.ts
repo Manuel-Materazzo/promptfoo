@@ -146,6 +146,151 @@ describe('Eval rerun routes', () => {
       expect(updatedResult.response?.output).toBe('Sacramento');
       expect(updatedResult.score).toBe(1);
     });
+
+    it('handles DB-persisted testCase with serialized/redacted grading provider using defaultTest config', async () => {
+      const eval_ = await EvalFactory.create({ numResults: 1 });
+      testEvalIds.add(eval_.id);
+      eval_.config = {
+        ...eval_.config,
+        providers: ['echo'],
+        defaultTest: {
+          options: {
+            provider: {
+              id: 'openai:chat:local-judge',
+              config: {
+                apiBaseUrl: 'http://192.168.1.2:8888/v1',
+                apiKey: 'real-secret-key',
+              },
+            },
+          },
+        },
+      };
+      await eval_.save();
+
+      const results = await eval_.getResults();
+      const targetResult = results[0];
+      invariant(targetResult instanceof EvalResult, 'EvalResult is required');
+      targetResult.provider = { id: 'echo', label: 'echo' };
+      // Simulate serialized/redacted ApiProvider instance saved in DB test_case JSON
+      targetResult.testCase = {
+        ...targetResult.testCase,
+        options: {
+          provider: {
+            modelName: 'local-judge',
+            config: {
+              apiBaseUrl: 'http://192.168.1.2:8888/v1',
+              apiKey: '[REDACTED]',
+            },
+            env: {},
+            mcpClient: null,
+          } as any,
+        },
+      };
+      await targetResult.save();
+
+      const runEvalSpy = vi.spyOn(evaluator, 'runEval').mockResolvedValue([
+        {
+          prompt: { raw: 'What is the capital of {{state}}?' },
+          cost: 0,
+          error: null,
+          failureReason: 0,
+          gradingResult: {
+            pass: true,
+            score: 1,
+            reason: 'Passed',
+            tokensUsed: { total: 10, prompt: 5, completion: 5, cached: 0 },
+            componentResults: [],
+            namedScores: {},
+          },
+          latencyMs: 50,
+          namedScores: {},
+          provider: { id: 'echo', label: 'echo' },
+          response: {
+            output: 'Recovered',
+            tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
+          },
+          score: 1,
+          success: true,
+          testCase: { vars: { state: 'colorado' } },
+        } as any,
+      ]);
+
+      const res = await api.post(`/api/eval/${eval_.id}/results/${targetResult.id}/rerun`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.result).toHaveProperty('text', 'Recovered');
+      expect(runEvalSpy).toHaveBeenCalledTimes(1);
+      const passedTest = runEvalSpy.mock.calls[0]?.[0]?.test;
+      expect(passedTest?.options?.provider).toBeDefined();
+      expect(typeof (passedTest?.options?.provider as any)?.id).toBe('function');
+      expect((passedTest?.options?.provider as any)?.config?.apiKey).toBe('real-secret-key');
+    });
+
+    it('restores serialized grading provider from defaultTest when falling back to DB testCase', async () => {
+      const eval_ = await EvalFactory.create({ numResults: 1 });
+      testEvalIds.add(eval_.id);
+      eval_.config = {
+        ...eval_.config,
+        providers: ['echo'],
+        tests: [],
+        defaultTest: {
+          options: {
+            provider: 'echo',
+          },
+        },
+      };
+      await eval_.save();
+
+      const results = await eval_.getResults();
+      const targetResult = results[0];
+      invariant(targetResult instanceof EvalResult, 'EvalResult is required');
+      targetResult.provider = { id: 'echo', label: 'echo' };
+      targetResult.testCase = {
+        ...targetResult.testCase,
+        options: {
+          provider: {
+            modelName: 'local-judge',
+            config: { apiKey: '[REDACTED]' },
+            env: {},
+            mcpClient: null,
+          } as any,
+        },
+      };
+      await targetResult.save();
+
+      const runEvalSpy = vi.spyOn(evaluator, 'runEval').mockResolvedValue([
+        {
+          prompt: { raw: 'What is the capital of {{state}}?' },
+          cost: 0,
+          error: null,
+          failureReason: 0,
+          gradingResult: {
+            pass: true,
+            score: 1,
+            reason: 'Passed',
+            tokensUsed: { total: 10, prompt: 5, completion: 5, cached: 0 },
+            componentResults: [],
+            namedScores: {},
+          },
+          latencyMs: 50,
+          namedScores: {},
+          provider: { id: 'echo', label: 'echo' },
+          response: {
+            output: 'Fallback Recovered',
+            tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
+          },
+          score: 1,
+          success: true,
+          testCase: { vars: { state: 'colorado' } },
+        } as any,
+      ]);
+
+      const res = await api.post(`/api/eval/${eval_.id}/results/${targetResult.id}/rerun`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.result).toHaveProperty('text', 'Fallback Recovered');
+      expect(runEvalSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('POST /api/eval/:evalId/test-cases/:testIdx/rerun', () => {

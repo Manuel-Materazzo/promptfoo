@@ -34,11 +34,111 @@ function cloneTestForResolve<T extends Pick<TestCase, 'options' | 'assert'>>(tes
   return cloned;
 }
 
+function isSerializedApiProvider(provider: unknown): provider is Record<string, unknown> {
+  if (!provider || typeof provider !== 'object' || Array.isArray(provider)) {
+    return false;
+  }
+  if (isApiProvider(provider) || isProviderTypeMap(provider)) {
+    return false;
+  }
+  const obj = provider as Record<string, unknown>;
+  return (
+    typeof obj.id !== 'string' &&
+    ('modelName' in obj || 'mcpClient' in obj || 'initializationPromise' in obj)
+  );
+}
+
+function buildTestCaseForRerun(
+  testSuite: Awaited<ReturnType<typeof resolveConfigs>>['testSuite'],
+  targetResult: EvalResult,
+): TestCase {
+  const defaultTest = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+  const suiteTest = testSuite.tests?.[targetResult.testIdx];
+
+  if (suiteTest) {
+    const clonedSuiteTest = cloneTestForResolve(suiteTest);
+    const disableDefaultAsserts = clonedSuiteTest.options?.disableDefaultAsserts === true;
+    return {
+      ...defaultTest,
+      ...clonedSuiteTest,
+      vars: {
+        ...(defaultTest?.vars || {}),
+        ...(clonedSuiteTest.vars || {}),
+      },
+      options: {
+        ...(defaultTest?.options || {}),
+        ...(clonedSuiteTest.options || {}),
+      },
+      metadata: {
+        ...(defaultTest?.metadata || {}),
+        ...(clonedSuiteTest.metadata || {}),
+      },
+      assert: [
+        ...(disableDefaultAsserts ? [] : defaultTest?.assert || []),
+        ...(clonedSuiteTest.assert || []),
+      ].map((assertion) => ({ ...assertion })),
+      provider: clonedSuiteTest.provider ?? defaultTest?.provider,
+      providers: clonedSuiteTest.providers ?? defaultTest?.providers,
+      prompts: clonedSuiteTest.prompts ?? defaultTest?.prompts,
+      threshold: clonedSuiteTest.threshold ?? defaultTest?.threshold,
+      assertScoringFunction:
+        clonedSuiteTest.assertScoringFunction || defaultTest?.assertScoringFunction,
+    };
+  }
+
+  // Fallback to DB-stored testCase (e.g. for scenario-generated or dynamic tests),
+  // restoring any serialized/redacted provider configs from defaultTest.
+  const testCase = cloneTestForResolve(targetResult.testCase);
+  if (defaultTest?.provider && (!testCase.provider || isSerializedApiProvider(testCase.provider))) {
+    testCase.provider = defaultTest.provider;
+  }
+  if (
+    defaultTest?.options?.provider &&
+    (!testCase.options?.provider || isSerializedApiProvider(testCase.options.provider))
+  ) {
+    testCase.options = {
+      ...testCase.options,
+      provider: defaultTest.options.provider,
+    };
+  }
+  if (testCase.assert && defaultTest?.assert) {
+    testCase.assert = testCase.assert.map((assertion, idx) => {
+      if (assertion.type === 'assert-set' || !isSerializedApiProvider(assertion.provider)) {
+        return assertion;
+      }
+      const matchingDefault =
+        defaultTest.assert?.[idx] ??
+        defaultTest.assert?.find(
+          (a) =>
+            a.type === assertion.type &&
+            'value' in a &&
+            'value' in assertion &&
+            a.value === assertion.value,
+        );
+      if (matchingDefault && matchingDefault.type !== 'assert-set' && matchingDefault.provider) {
+        return { ...assertion, provider: matchingDefault.provider };
+      }
+      return assertion;
+    });
+  }
+  return testCase;
+}
+
 async function resolveGradingProvider(
   provider: GradingConfig['provider'],
   providerMap: Record<string, ApiProvider>,
   context: { env?: Record<string, string>; basePath?: string },
 ): Promise<GradingConfig['provider']> {
+  if (isSerializedApiProvider(provider)) {
+    const candidateName =
+      (typeof provider.label === 'string' && provider.label) ||
+      (typeof provider.modelName === 'string' && provider.modelName) ||
+      undefined;
+    if (candidateName && providerMap[candidateName]) {
+      return providerMap[candidateName];
+    }
+    return undefined;
+  }
   if (!isProviderTypeMap(provider)) {
     return isApiProvider(provider) ? provider : resolveProvider(provider, providerMap, context);
   }
@@ -105,13 +205,17 @@ export async function rerunTestResult(
     throw new Error('No provider available to rerun evaluation');
   }
 
-  // Clone test case and resolve any custom test/assertion providers (e.g., llm-rubric judge models)
-  const testCase = cloneTestForResolve(targetResult.testCase);
+  // Build test case from unredacted eval config (or DB fallback) and resolve any custom providers
+  const testCase = buildTestCaseForRerun(testSuite, targetResult);
   if (testCase.provider && !isApiProvider(testCase.provider)) {
-    testCase.provider = await resolveProvider(testCase.provider, providerMap, {
-      env: testSuite.env,
-      basePath,
-    });
+    if (isSerializedApiProvider(testCase.provider)) {
+      testCase.provider = undefined;
+    } else {
+      testCase.provider = await resolveProvider(testCase.provider, providerMap, {
+        env: testSuite.env,
+        basePath,
+      });
+    }
   }
   if (testCase.options?.provider && !isApiProvider(testCase.options.provider)) {
     testCase.options.provider = await resolveGradingProvider(
