@@ -15,6 +15,7 @@ import {
   getEvalTableOutputPromptLocationsBySize,
   getEvalTablePromptStrippedPayload,
   mergeComparisonTables,
+  type TablePageResult,
 } from '../../util/eval/evalTableUtils';
 import invariant from '../../util/invariant';
 import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
@@ -360,56 +361,159 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     }
   }
 
-  const table = await eval_.getTablePage({
-    offset,
-    limit,
-    filterMode,
-    searchQuery: searchText,
-    filters,
-  });
+  const hasActiveFilters = filterMode !== 'all' || searchText !== '' || filters.length > 0;
 
-  const indices = table.body.map((row) => row.testIdx);
-
-  let returnTable = { head: table.head, body: table.body };
+  let returnTable: TablePageResult;
+  let totalCount: number;
+  let filteredCount: number;
+  let filteredMetrics: PromptMetrics[] | null = null;
 
   if (comparisonEvalIds.length > 0) {
-    // Fetch comparison evals and their tables, keeping track of eval IDs
-    const comparisonData = await Promise.all(
-      comparisonEvalIds.map(async (comparisonEvalId) => {
-        const comparisonEval_ = await Eval.findById(comparisonEvalId);
-        if (!comparisonEval_) {
-          return null;
-        }
-        const comparisonTable = await comparisonEval_.getTablePage({
-          offset: 0,
-          limit: indices.length,
-          filterMode: 'all',
-          testIndices: indices,
-          searchQuery: searchText,
-          filters,
-        });
-        return {
-          evalId: comparisonEval_.id,
-          description:
-            comparisonEval_.description || comparisonEval_.config?.description || undefined,
-          table: comparisonTable,
-        };
-      }),
-    );
+    const mainDesc = eval_.description || eval_.config?.description || undefined;
 
-    // Check if any comparison evals were not found
+    // Fetch full unfiltered main table (needed for total shared metrics & union row count)
+    // and, when filters are active, the filtered main table as well.
+    const [fullMainTable, filteredMainTable, comparisonData] = await Promise.all([
+      eval_.getTablePage({
+        offset: 0,
+        limit: UNLIMITED_RESULTS,
+        filterMode: 'all',
+      }),
+      hasActiveFilters
+        ? eval_.getTablePage({
+            offset: 0,
+            limit: UNLIMITED_RESULTS,
+            filterMode,
+            searchQuery: searchText,
+            filters,
+          })
+        : Promise.resolve(null),
+      Promise.all(
+        comparisonEvalIds.map(async (comparisonEvalId) => {
+          const comparisonEval_ = await Eval.findById(comparisonEvalId);
+          if (!comparisonEval_) {
+            return null;
+          }
+          const comparisonTable = await comparisonEval_.getTablePage({
+            offset: 0,
+            limit: UNLIMITED_RESULTS,
+            filterMode: 'all',
+          });
+          return {
+            evalId: comparisonEval_.id,
+            description:
+              comparisonEval_.description || comparisonEval_.config?.description || undefined,
+            table: comparisonTable,
+          };
+        }),
+      ),
+    ]);
+
     if (comparisonData.some((data) => data === null)) {
       res.status(404).json({ error: 'Comparison eval not found' });
       return;
     }
 
-    // Use shared merge function (fixes bug where table.id was incorrectly referenced)
-    returnTable = mergeComparisonTables(
-      id,
-      table,
-      comparisonData.filter((data): data is NonNullable<typeof data> => data !== null),
-      eval_.description || eval_.config?.description || undefined,
+    const validComparisonData = comparisonData.filter(
+      (data): data is NonNullable<typeof data> => data !== null,
     );
+
+    const totalMerged = mergeComparisonTables(id, fullMainTable, validComparisonData, mainDesc);
+    totalCount = totalMerged.body.length;
+
+    if (hasActiveFilters && filteredMainTable) {
+      const includeUnmatchedComparisonRows = filterMode === 'all' && filters.length === 0;
+      const filteredComparisonData =
+        includeUnmatchedComparisonRows && searchText
+          ? await Promise.all(
+              comparisonEvalIds.map(async (comparisonEvalId) => {
+                const comparisonEval_ = (await Eval.findById(comparisonEvalId))!;
+                const comparisonTable = await comparisonEval_.getTablePage({
+                  offset: 0,
+                  limit: UNLIMITED_RESULTS,
+                  filterMode: 'all',
+                  searchQuery: searchText,
+                });
+                return {
+                  evalId: comparisonEval_.id,
+                  description:
+                    comparisonEval_.description || comparisonEval_.config?.description || undefined,
+                  table: comparisonTable,
+                };
+              }),
+            )
+          : validComparisonData;
+
+      const filteredMerged = mergeComparisonTables(
+        id,
+        filteredMainTable,
+        filteredComparisonData,
+        mainDesc,
+        { includeUnmatchedComparisonRows },
+      );
+
+      filteredCount = filteredMerged.body.length;
+      filteredMetrics = filteredMerged.head.prompts
+        .slice(0, fullMainTable.head.prompts.length)
+        .map((p) => p.metrics!);
+      returnTable = {
+        head: totalMerged.head,
+        body: format ? filteredMerged.body : filteredMerged.body.slice(offset, offset + limit),
+      };
+    } else {
+      filteredCount = totalMerged.body.length;
+      returnTable = {
+        head: totalMerged.head,
+        body: format ? totalMerged.body : totalMerged.body.slice(offset, offset + limit),
+      };
+    }
+  } else {
+    const table = await eval_.getTablePage({
+      offset,
+      limit,
+      filterMode,
+      searchQuery: searchText,
+      filters,
+    });
+    returnTable = { head: table.head, body: table.body };
+    totalCount = table.totalCount;
+    filteredCount = table.filteredCount;
+
+    if (hasActiveFilters) {
+      try {
+        filteredMetrics = await eval_.getFilteredMetrics({
+          filterMode,
+          searchQuery: searchText,
+          filters,
+        });
+        logger.debug('[GET /:id/table] Calculated filtered metrics', {
+          evalId: id,
+          filterMode,
+          numPrompts: filteredMetrics.length,
+        });
+
+        const expectedLength = table.head.prompts.length;
+        if (filteredMetrics.length !== expectedLength) {
+          logger.error(
+            '[GET /:id/table] Filtered metrics array length mismatch - setting to null to prevent frontend errors',
+            {
+              evalId: id,
+              expectedLength,
+              actualLength: filteredMetrics.length,
+              filterMode,
+              searchText,
+              filtersCount: filters.length,
+            },
+          );
+          filteredMetrics = null;
+        }
+      } catch (error) {
+        logger.error('[GET /:id/table] Failed to calculate filtered metrics', {
+          error,
+          evalId: id,
+        });
+      }
+    }
   }
 
   // Handle JSON export format (CSV is handled above via unified generateEvalCsv)
@@ -421,50 +525,10 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     return;
   }
 
-  // Calculate filtered metrics when filters are active
-  let filteredMetrics: PromptMetrics[] | null = null;
-  const hasActiveFilters = filterMode !== 'all' || searchText !== '' || filters.length > 0;
-
-  if (hasActiveFilters) {
-    try {
-      filteredMetrics = await eval_.getFilteredMetrics({
-        filterMode,
-        searchQuery: searchText,
-        filters,
-      });
-      logger.debug('[GET /:id/table] Calculated filtered metrics', {
-        evalId: id,
-        filterMode,
-        numPrompts: filteredMetrics.length,
-      });
-
-      // Validate that filteredMetrics array length matches prompts array length
-      // Note: Use table.head.prompts (base eval) not returnTable.head.prompts (includes comparison evals)
-      const expectedLength = table.head.prompts.length;
-      if (filteredMetrics.length !== expectedLength) {
-        logger.error(
-          '[GET /:id/table] Filtered metrics array length mismatch - setting to null to prevent frontend errors',
-          {
-            evalId: id,
-            expectedLength,
-            actualLength: filteredMetrics.length,
-            filterMode,
-            searchText,
-            filtersCount: filters.length,
-          },
-        );
-        filteredMetrics = null;
-      }
-    } catch (error) {
-      logger.error('[GET /:id/table] Failed to calculate filtered metrics', { error, evalId: id });
-      // Don't fail the request, just return null for filteredMetrics
-    }
-  }
-
   const responsePayload = {
     table: returnTable,
-    totalCount: table.totalCount,
-    filteredCount: table.filteredCount,
+    totalCount,
+    filteredCount,
     filteredMetrics,
     config: redactAzureBlobSasTokens(eval_.config),
     author: eval_.author || null,

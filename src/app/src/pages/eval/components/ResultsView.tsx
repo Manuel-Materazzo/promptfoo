@@ -396,9 +396,6 @@ export default function ResultsView({
 
   const currentEvalId = evalId || defaultEvalId || 'default';
   const validEvalId = evalId || defaultEvalId;
-  const currentDatasetId = recentEvals.find(
-    (recentEval) => recentEval.evalId === currentEvalId,
-  )?.datasetId;
 
   const handleShareButtonClick = async () => {
     if (IS_RUNNING_LOCALLY) {
@@ -439,8 +436,8 @@ export default function ResultsView({
   };
 
   const handleComparisonEvalSelected = async (compareEvalId: string) => {
-    // Prevent self-comparison
-    if (compareEvalId === currentEvalId) {
+    // Prevent self-comparison or duplicate comparison
+    if (compareEvalId === currentEvalId || comparisonEvalIds.includes(compareEvalId)) {
       setCompareDialogOpen(false);
       return;
     }
@@ -1012,10 +1009,8 @@ export default function ResultsView({
         open={compareDialogOpen}
         onClose={() => setCompareDialogOpen(false)}
         onEvalSelected={handleComparisonEvalSelected}
-        description="Only evals with the same dataset can be compared."
+        description="Select an evaluation to compare. Questions are matched across evaluations, and scores are calculated over shared questions."
         focusedEvalId={currentEvalId}
-        filterByDatasetId
-        focusedDatasetId={currentDatasetId}
       />
       <DownloadDialog open={downloadDialogOpen} onClose={() => setDownloadDialogOpen(false)} />
       <SettingsModal

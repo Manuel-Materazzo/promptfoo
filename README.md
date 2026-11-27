@@ -29,11 +29,20 @@ This fork includes several enhancements for containerized workflows, eval visual
 - **Automatic Custom Python Dependencies in Docker:** Automatically installs dependencies from `/app/custom/requirements.txt` or a configurable `PROMPTFOO_PYTHON_REQUIREMENTS` via `pip install -r /app/custom/requirements.txt --break-system-packages` on container startup.
 - **Interactive Test Case & Row Rerun in Web Dashboard:**
   - Added one-click rerun buttons directly to evaluation output cells and the test details slide-over dialog.
+  - Resolves unredacted grading providers, scoring functions, and tracing context when rerunning individual results.
   - Persists updated outputs to the database (`EvalResult`), recalculates evaluation metrics (pass rates, token usage, latency, cost), and updates the dashboard table and metrics in real time with toast feedback.
+- **Chat History View & Manual Score Overrides in Eval Details:**
+  - Added a conversation/chat history view in the evaluation details dialog.
+  - Supports manual score overrides (including when no prior `gradingResult` exists) with recalculated metrics.
+- **Weighted Test Case Pass Rates:**
+  - Supports test case weights when calculating pass rates across evaluations.
+- **Cross-Eval Comparison by Question:**
+  - Allows comparing evaluations across different YAML configs/datasets by matching questions (`vars`) regardless of question order.
+  - Displays questions not present in an eval as `Missing` and calculates comparison scores and metrics strictly over shared questions.
 - **Enhanced Evaluation Charts & Visualizations:**
   - Added support for single-eval and multi-model results charts directly in the web dashboard.
   - Stacked pass/fail comparisons grouped by test description and absolute metric comparison charts with interactive show/hide toggles.
-  - Persisted chart settings.
+  - Preserves comparison eval descriptions and clean prompt labels in charts, with persisted chart settings.
 
 ## Quick Start
 

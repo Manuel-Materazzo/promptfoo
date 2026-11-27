@@ -209,7 +209,7 @@ export function DescriptionResultsChart({ table, textColor }: ChartProps) {
           if (d !== desc) {
             return acc;
           }
-          return acc + (row.outputs?.[pIdx]?.pass === true ? 0 : 1);
+          return acc + (row.outputs?.[pIdx] != null && row.outputs?.[pIdx]?.pass !== true ? 1 : 0);
         }, 0),
       );
 
@@ -248,7 +248,8 @@ export function DescriptionResultsChart({ table, textColor }: ChartProps) {
             return acc;
           }
           return (
-            acc + (row.outputs || []).filter((output) => !output || output.pass !== true).length
+            acc +
+            (row.outputs || []).filter((output) => output != null && output.pass !== true).length
           );
         }, 0),
       );
@@ -291,7 +292,7 @@ export function DescriptionResultsChart({ table, textColor }: ChartProps) {
           if (d !== desc) {
             return acc;
           }
-          return acc + (row.outputs?.[pIdx]?.pass === true ? 0 : 1);
+          return acc + (row.outputs?.[pIdx] != null && row.outputs?.[pIdx]?.pass !== true ? 1 : 0);
         }, 0),
       );
 
@@ -335,7 +336,9 @@ export function DescriptionResultsChart({ table, textColor }: ChartProps) {
             if (d !== desc) {
               return acc;
             }
-            return acc + (row.outputs?.[pIdx]?.pass === true ? 0 : 1);
+            return (
+              acc + (row.outputs?.[pIdx] != null && row.outputs?.[pIdx]?.pass !== true ? 1 : 0)
+            );
           }, 0),
         );
 

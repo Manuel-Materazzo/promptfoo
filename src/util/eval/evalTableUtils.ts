@@ -7,8 +7,10 @@ import type {
   EnvOverrides,
   EvalResultsFilterMode,
   EvalTableDTO,
+  EvaluateTableOutput,
   EvaluateTableRow,
   Prompt,
+  PromptMetrics,
 } from '../../types/index';
 
 /**
@@ -16,7 +18,7 @@ import type {
  * This differs from EvaluateTable in that it uses Prompt[] instead of CompletedPrompt[].
  */
 export type TablePageResult = {
-  head: { prompts: Prompt[]; vars: string[] };
+  head: { prompts: Array<Prompt & { metrics?: PromptMetrics }>; vars: string[] };
   body: EvaluateTableRow[];
 };
 
@@ -650,44 +652,285 @@ function prefixPromptLabel(prefix: string, prompt: { label?: string; provider?: 
   return `[${prefix}] ${inner}`;
 }
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? String(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : stableStringify(item))).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const entries = Object.keys(obj)
+    .sort()
+    .filter((key) => obj[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`);
+  return `{${entries.join(',')}}`;
+}
+
+function getRowQuestionKey(row: EvaluateTableRow): string {
+  const varsObj = row.test?.vars;
+  if (varsObj && typeof varsObj === 'object' && Object.keys(varsObj).length > 0) {
+    return `vars:${stableStringify(varsObj)}`;
+  }
+  const desc = row.description || row.test?.description;
+  if (desc) {
+    return `desc:${desc}`;
+  }
+  return `idx:${row.testIdx}`;
+}
+
+function buildRowKeyEntries(
+  body: EvaluateTableRow[],
+): Array<{ key: string; row: EvaluateTableRow }> {
+  const counts = new Map<string, number>();
+  return body.map((row) => {
+    const baseKey = getRowQuestionKey(row);
+    const occurrence = counts.get(baseKey) ?? 0;
+    counts.set(baseKey, occurrence + 1);
+    return {
+      key: `${baseKey}#${occurrence}`,
+      row,
+    };
+  });
+}
+
+function alignRowVars(row: EvaluateTableRow, sourceVars: string[], targetVars: string[]): string[] {
+  return targetVars.map((varName) => {
+    const sourceIdx = sourceVars.indexOf(varName);
+    if (sourceIdx !== -1 && sourceIdx < (row.vars?.length ?? 0)) {
+      return row.vars[sourceIdx];
+    }
+    const varValue = row.test?.vars?.[varName];
+    if (varValue == null) {
+      return '';
+    }
+    return typeof varValue === 'string' ? varValue : JSON.stringify(varValue);
+  });
+}
+
+function padOutputs(
+  outputs: EvaluateTableOutput[] | undefined,
+  expectedCount: number,
+): EvaluateTableOutput[] {
+  return Array.from(
+    { length: expectedCount },
+    (_, idx) => outputs?.[idx] ?? (null as unknown as EvaluateTableOutput),
+  );
+}
+
+function createEmptyPromptMetrics(): PromptMetrics {
+  return {
+    score: 0,
+    testPassCount: 0,
+    testFailCount: 0,
+    testErrorCount: 0,
+    assertPassCount: 0,
+    assertFailCount: 0,
+    totalLatencyMs: 0,
+    tokenUsage: {
+      total: 0,
+      prompt: 0,
+      completion: 0,
+      cached: 0,
+      numRequests: 0,
+    },
+    namedScores: {},
+    namedScoresCount: {},
+    cost: 0,
+  };
+}
+
+function accumulateOutputMetrics(m: PromptMetrics, output: EvaluateTableOutput): void {
+  m.score += output.score ?? 0;
+
+  if (output.pass) {
+    m.testPassCount += 1;
+  } else if (output.failureReason === ResultFailureReason.ERROR) {
+    m.testErrorCount += 1;
+  } else {
+    m.testFailCount += 1;
+  }
+
+  m.totalLatencyMs += output.latencyMs ?? 0;
+  m.cost += output.cost ?? 0;
+
+  if (output.tokenUsage) {
+    m.tokenUsage.total = (m.tokenUsage.total ?? 0) + (output.tokenUsage.total ?? 0);
+    m.tokenUsage.prompt = (m.tokenUsage.prompt ?? 0) + (output.tokenUsage.prompt ?? 0);
+    m.tokenUsage.completion = (m.tokenUsage.completion ?? 0) + (output.tokenUsage.completion ?? 0);
+    m.tokenUsage.cached = (m.tokenUsage.cached ?? 0) + (output.tokenUsage.cached ?? 0);
+    m.tokenUsage.numRequests =
+      (m.tokenUsage.numRequests ?? 0) + (output.tokenUsage.numRequests ?? 0);
+  }
+
+  for (const cr of output.gradingResult?.componentResults ?? []) {
+    if (cr.pass) {
+      m.assertPassCount += 1;
+    } else {
+      m.assertFailCount += 1;
+    }
+  }
+
+  if (output.namedScores) {
+    for (const [key, val] of Object.entries(output.namedScores)) {
+      if (typeof val === 'number' && !Number.isNaN(val)) {
+        m.namedScores[key] = (m.namedScores[key] ?? 0) + val;
+        m.namedScoresCount[key] = (m.namedScoresCount[key] ?? 0) + 1;
+      }
+    }
+  }
+}
+
+/**
+ * Computes PromptMetrics for each prompt column over a set of rows (e.g. shared questions).
+ */
+export function computePromptMetricsFromRows(
+  rows: EvaluateTableRow[],
+  numPrompts: number,
+): PromptMetrics[] {
+  const metrics = Array.from({ length: numPrompts }, () => createEmptyPromptMetrics());
+
+  for (const row of rows) {
+    for (let promptIdx = 0; promptIdx < numPrompts; promptIdx++) {
+      const output = row.outputs?.[promptIdx];
+      if (output) {
+        accumulateOutputMetrics(metrics[promptIdx], output);
+      }
+    }
+  }
+
+  return metrics;
+}
+
+export interface MergeComparisonTablesOptions {
+  /** Whether to append unmatched rows from comparison evals. Defaults to true. */
+  includeUnmatchedComparisonRows?: boolean;
+}
+
 export function mergeComparisonTables(
   mainEvalId: string,
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult; description?: string | null }>,
   mainEvalDescription?: string | null,
+  options: MergeComparisonTablesOptions = {},
 ): TablePageResult {
+  const { includeUnmatchedComparisonRows = true } = options;
   const mainPrefix = mainEvalDescription || mainEvalId;
-  return {
-    head: {
-      prompts: [
-        // Main eval prompts with eval description or ID prefix
-        ...mainTable.head.prompts.map((prompt) => ({
-          ...prompt,
-          label: prefixPromptLabel(mainPrefix, prompt),
-        })),
-        // Comparison eval prompts with their eval description or ID prefixes
-        ...comparisonData.flatMap(({ evalId, table, description }) => {
-          const compPrefix = description || evalId;
-          return table.head.prompts.map((prompt) => ({
-            ...prompt,
-            label: prefixPromptLabel(compPrefix, prompt),
-          }));
+
+  const allVars = [...mainTable.head.vars];
+  for (const { table } of comparisonData) {
+    for (const v of table.head.vars) {
+      if (!allVars.includes(v)) {
+        allVars.push(v);
+      }
+    }
+  }
+
+  const mainEntries = buildRowKeyEntries(mainTable.body);
+  const compEntriesList = comparisonData.map(({ table }) => buildRowKeyEntries(table.body));
+
+  const mainMap = new Map(mainEntries.map((entry) => [entry.key, entry.row]));
+  const compMaps = compEntriesList.map(
+    (entries) => new Map(entries.map((entry) => [entry.key, entry.row])),
+  );
+
+  const sharedKeys = new Set<string>();
+  for (const key of mainMap.keys()) {
+    if (compMaps.every((m) => m.has(key))) {
+      sharedKeys.add(key);
+    }
+  }
+
+  const mergedBody: EvaluateTableRow[] = [];
+  const sharedRows: EvaluateTableRow[] = [];
+  const seenKeys = new Set<string>();
+
+  const mainPromptCount = mainTable.head.prompts.length;
+
+  for (const { key, row } of mainEntries) {
+    seenKeys.add(key);
+    const mergedRow: EvaluateTableRow = {
+      ...row,
+      vars: alignRowVars(row, mainTable.head.vars, allVars),
+      outputs: [
+        ...padOutputs(row.outputs, mainPromptCount),
+        ...comparisonData.flatMap(({ table }, compIdx) => {
+          const compRow = compMaps[compIdx].get(key);
+          const compPromptCount = table.head.prompts.length;
+          return compRow
+            ? padOutputs(compRow.outputs, compPromptCount)
+            : padOutputs(undefined, compPromptCount);
         }),
       ],
-      vars: mainTable.head.vars,
-    },
-    body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
+    };
+    mergedBody.push(mergedRow);
+    if (sharedKeys.has(key)) {
+      sharedRows.push(mergedRow);
+    }
+  }
 
-      return {
-        ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
-      };
+  if (includeUnmatchedComparisonRows) {
+    comparisonData.forEach(({ table }, compIdx) => {
+      for (const { key, row } of compEntriesList[compIdx]) {
+        if (seenKeys.has(key)) {
+          continue;
+        }
+        seenKeys.add(key);
+        const mergedRow: EvaluateTableRow = {
+          ...row,
+          vars: alignRowVars(row, table.head.vars, allVars),
+          outputs: [
+            ...padOutputs(undefined, mainPromptCount),
+            ...comparisonData.flatMap((otherComp, otherIdx) => {
+              const otherRow = compMaps[otherIdx].get(key);
+              const otherPromptCount = otherComp.table.head.prompts.length;
+              return otherRow
+                ? padOutputs(otherRow.outputs, otherPromptCount)
+                : padOutputs(undefined, otherPromptCount);
+            }),
+          ],
+        };
+        mergedBody.push(mergedRow);
+      }
+    });
+  }
+
+  const basePrompts: Array<Prompt & { metrics?: PromptMetrics }> = [
+    // Main eval prompts with eval description or ID prefix
+    ...mainTable.head.prompts.map((prompt) => ({
+      ...prompt,
+      label: prefixPromptLabel(mainPrefix, prompt),
+    })),
+    // Comparison eval prompts with their eval description or ID prefixes
+    ...comparisonData.flatMap(({ evalId, table, description }) => {
+      const compPrefix = description || evalId;
+      return table.head.prompts.map((prompt) => ({
+        ...prompt,
+        label: prefixPromptLabel(compPrefix, prompt),
+      }));
     }),
+  ];
+
+  const hasAnyRows =
+    mainTable.body.length > 0 || comparisonData.some(({ table }) => table.body.length > 0);
+  const sharedMetrics =
+    comparisonData.length > 0 && hasAnyRows
+      ? computePromptMetricsFromRows(sharedRows, basePrompts.length)
+      : null;
+
+  const prompts = sharedMetrics
+    ? basePrompts.map((prompt, idx) => ({
+        ...prompt,
+        metrics: sharedMetrics[idx],
+      }))
+    : basePrompts;
+
+  return {
+    head: {
+      prompts,
+      vars: allVars,
+    },
+    body: mergedBody,
   };
 }
 
@@ -733,9 +976,7 @@ export async function generateEvalCsv(
       );
     }
 
-    const indices = mainTable.body.map((row) => row.testIdx);
-
-    // Fetch comparison evals and their tables
+    // Fetch comparison evals and their full tables so questions can be matched regardless of order
     const comparisonData = await Promise.all(
       options.comparisonEvalIds.map(async (comparisonEvalId) => {
         const comparisonEval = await options.findEvalById!(comparisonEvalId);
@@ -745,9 +986,8 @@ export async function generateEvalCsv(
 
         const table = await comparisonEval.getTablePage({
           offset: 0,
-          limit: indices.length,
+          limit: UNLIMITED_RESULTS,
           filterMode: 'all',
-          testIndices: indices,
           searchQuery: options.searchQuery,
           filters: options.filters,
         });
@@ -761,12 +1001,17 @@ export async function generateEvalCsv(
       }),
     );
 
+    const includeUnmatchedComparisonRows =
+      (!options.filterMode || options.filterMode === 'all') &&
+      (!options.filters || options.filters.length === 0);
+
     // Merge tables for comparison export
     finalTable = mergeComparisonTables(
       eval_.id,
       mainTable,
       comparisonData,
       eval_.description || eval_.config?.description || undefined,
+      { includeUnmatchedComparisonRows },
     );
   }
 

@@ -402,5 +402,46 @@ describe('GET /api/eval/:id/table - Filtered Metrics Integration', () => {
       // Verify the table includes both base and comparison prompts
       expect(response.body.table.head.prompts.length).toBeGreaterThan(1);
     });
+
+    it('matches questions by vars across evals with different sizes and computes scores on shared questions only', async () => {
+      // EvalFactory creates results with testCase.vars = { input: `test-${i}` } for i = 0..numResults-1
+      // eval1 has 4 questions (test-0..3), eval2 has 2 questions (test-0..1)
+      const eval1 = await EvalFactory.create({
+        numResults: 4,
+        resultTypes: ['success'],
+      });
+
+      const eval2 = await EvalFactory.create({
+        numResults: 2,
+        resultTypes: ['failure'],
+      });
+
+      const response = await api.get(`/api/eval/${eval1.id}/table`).query({
+        comparisonEvalIds: eval2.id,
+      });
+
+      expect(response.status).toBe(200);
+      // Union has 4 rows
+      expect(response.body.table.body).toHaveLength(4);
+      expect(response.body.totalCount).toBe(4);
+
+      // First 2 rows are shared (both outputs present)
+      expect(response.body.table.body[0].outputs[0]).not.toBeNull();
+      expect(response.body.table.body[0].outputs[1]).not.toBeNull();
+      expect(response.body.table.body[1].outputs[0]).not.toBeNull();
+      expect(response.body.table.body[1].outputs[1]).not.toBeNull();
+
+      // Last 2 rows are missing from eval2 (null in comparison column)
+      expect(response.body.table.body[2].outputs[0]).not.toBeNull();
+      expect(response.body.table.body[2].outputs[1]).toBeNull();
+      expect(response.body.table.body[3].outputs[0]).not.toBeNull();
+      expect(response.body.table.body[3].outputs[1]).toBeNull();
+
+      // Prompt metrics only count the 2 shared questions
+      expect(response.body.table.head.prompts[0].metrics.testPassCount).toBe(2);
+      expect(response.body.table.head.prompts[0].metrics.testFailCount).toBe(0);
+      expect(response.body.table.head.prompts[1].metrics.testPassCount).toBe(0);
+      expect(response.body.table.head.prompts[1].metrics.testFailCount).toBe(2);
+    });
   });
 });

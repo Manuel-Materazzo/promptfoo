@@ -2347,7 +2347,12 @@ function ResultsTable({
                   />
                 </ErrorBoundary>
               ) : (
-                <div className="cell" aria-label="No output for this prompt" />
+                <div
+                  className="cell text-muted-foreground italic text-xs flex items-center"
+                  aria-label="No output for this prompt"
+                >
+                  Missing
+                </div>
               );
             },
             size: PROMPT_COLUMN_SIZE_PX,

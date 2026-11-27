@@ -390,7 +390,7 @@ describe('ResultsView Share Button', () => {
     });
   });
 
-  it('passes the current dataset to the comparison eval selector', () => {
+  it('allows comparing with evals from different datasets in the comparison eval selector', () => {
     renderWithRouter(
       <ResultsView
         recentEvals={[
@@ -411,7 +411,7 @@ describe('ResultsView Share Button', () => {
         .some(
           (dialog) => dialog.getAttribute('data-focused-dataset-id') === 'dataset-for-comparison',
         ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('carries the source eval id when editing and rerunning a redacted config', async () => {
