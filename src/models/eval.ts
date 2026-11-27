@@ -646,6 +646,7 @@ export default class Eval {
     this.createdAt = createdAt.getTime();
     this.id = opts?.id || createEvalId(createdAt);
     this.author = opts?.author ?? null;
+    this.description = opts?.description || config.description;
     this.config = config;
     this.results = [];
     this.prompts = opts?.prompts || [];

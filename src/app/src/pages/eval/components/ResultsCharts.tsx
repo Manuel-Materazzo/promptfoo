@@ -83,6 +83,28 @@ export const MODEL_COLORS: ModelColor[] = [
   },
 ];
 
+function isTemplatePlaceholderOnly(value: string): boolean {
+  return /^(?:\{\{[^}]+\}\}\s*)+$/.test(value.trim());
+}
+
+function replaceEvalIdPrefix(
+  label: string,
+  fallbackDescription: string,
+  evalId?: string | null,
+): string {
+  if (evalId) {
+    const escapedEvalId = evalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const updated = label.replace(
+      new RegExp(`\\[${escapedEvalId}\\]`, 'g'),
+      `[${fallbackDescription}]`,
+    );
+    return updated.trim() === evalId ? fallbackDescription : updated;
+  }
+
+  const updated = label.replace(/\[eval-[a-zA-Z0-9_\-.:]+\]/g, `[${fallbackDescription}]`);
+  return /^eval-[a-zA-Z0-9_\-.:]+$/.test(updated.trim()) ? fallbackDescription : updated;
+}
+
 export function getPromptDisplayLabel(
   prompt: { label?: string; provider?: string },
   promptIndex: number,
@@ -94,23 +116,22 @@ export function getPromptDisplayLabel(
   // If label has [eval-xxx], replace it with [description] ONLY if it matches the current eval's ID
   // or if no specific evalId was provided (for backwards compatibility with standalone / test callers).
   if (fallbackDescription) {
-    if (evalId) {
-      const escapedEvalId = evalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      label = label.replace(new RegExp(`\\[${escapedEvalId}\\]`, 'g'), `[${fallbackDescription}]`);
-      if (label.trim() === evalId) {
-        label = fallbackDescription;
-      }
-    } else {
-      label = label.replace(/\[eval-[a-zA-Z0-9_\-.:]+\]/g, `[${fallbackDescription}]`);
-      if (/^eval-[a-zA-Z0-9_\-.:]+$/.test(label.trim())) {
-        label = fallbackDescription;
-      }
-    }
+    label = replaceEvalIdPrefix(label, fallbackDescription, evalId);
   }
 
   const trimmed = label.trim();
   if (trimmed) {
-    return trimmed;
+    const prefixMatch = trimmed.match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (prefixMatch) {
+      const [, prefix, rest] = prefixMatch;
+      if (!rest || isTemplatePlaceholderOnly(rest)) {
+        return prompt.provider ? `[${prefix}] ${prompt.provider}` : prefix;
+      }
+      return trimmed;
+    }
+    if (!isTemplatePlaceholderOnly(trimmed)) {
+      return trimmed;
+    }
   }
 
   if (fallbackDescription) {

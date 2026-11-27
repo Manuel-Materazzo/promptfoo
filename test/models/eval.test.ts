@@ -3173,4 +3173,17 @@ describe('evaluator', () => {
       ).resolves.toBeDefined();
     });
   });
+
+  describe('description initialization', () => {
+    it('sets description from opts or falls back to config.description', () => {
+      const fromOpts = new Eval({ description: 'From Config' }, { description: 'From Opts' });
+      expect(fromOpts.description).toBe('From Opts');
+
+      const fromConfig = new Eval({ description: 'From Config' });
+      expect(fromConfig.description).toBe('From Config');
+
+      const withoutDescription = new Eval({});
+      expect(withoutDescription.description).toBeUndefined();
+    });
+  });
 });

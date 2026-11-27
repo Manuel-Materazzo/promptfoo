@@ -754,7 +754,8 @@ export async function generateEvalCsv(
 
         return {
           evalId: comparisonEval.id,
-          description: comparisonEval.description || undefined,
+          description:
+            comparisonEval.description || comparisonEval.config?.description || undefined,
           table,
         };
       }),
@@ -765,7 +766,7 @@ export async function generateEvalCsv(
       eval_.id,
       mainTable,
       comparisonData,
-      eval_.description || undefined,
+      eval_.description || eval_.config?.description || undefined,
     );
   }
 

@@ -390,7 +390,8 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
         });
         return {
           evalId: comparisonEval_.id,
-          description: comparisonEval_.description || undefined,
+          description:
+            comparisonEval_.description || comparisonEval_.config?.description || undefined,
           table: comparisonTable,
         };
       }),
@@ -407,7 +408,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
       id,
       table,
       comparisonData.filter((data): data is NonNullable<typeof data> => data !== null),
-      eval_.description || undefined,
+      eval_.description || eval_.config?.description || undefined,
     );
   }
 

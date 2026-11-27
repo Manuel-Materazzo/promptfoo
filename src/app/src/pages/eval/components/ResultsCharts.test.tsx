@@ -104,6 +104,27 @@ describe('ResultsCharts', () => {
         '[eval-comp-456] claude-3',
       );
     });
+
+    it('replaces template-only labels like {{question}} with provider or description', () => {
+      expect(getPromptDisplayLabel({ label: '{{question}}', provider: 'openai:gpt-4o' }, 0)).toBe(
+        'openai:gpt-4o',
+      );
+
+      expect(
+        getPromptDisplayLabel(
+          { label: '[Ling-3.0-Tiny] {{question}}', provider: 'openrouter:ling-3.0-tiny' },
+          0,
+        ),
+      ).toBe('[Ling-3.0-Tiny] openrouter:ling-3.0-tiny');
+
+      expect(getPromptDisplayLabel({ label: '[Ling-3.0-Tiny] {{question}}' }, 0)).toBe(
+        'Ling-3.0-Tiny',
+      );
+
+      expect(getPromptDisplayLabel({ label: 'Answer: {{question}}', provider: 'gpt-4o' }, 0)).toBe(
+        'Answer: {{question}}',
+      );
+    });
   });
 
   describe('DescriptionResultsChart', () => {
